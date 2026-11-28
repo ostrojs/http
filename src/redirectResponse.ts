@@ -48,11 +48,10 @@ class RedirectResponse extends RedirectResponseContract {
     public to(url: string) {
         this[kUrl] = url
         if (this[kResponse]) {
-            process.nextTick(() => {
-                if (this[kResponse].request.session)
-                    this[kResponse].with(...this.getFlash()).withErrors(...this.getErrors()).withInput(...this.getInputs());
-                this[kResponse].redirect(this[kUrl]);
-            })
+            if (this[kResponse].request?.session) {
+                this[kResponse].with(...this.getFlash()).withErrors(...this.getErrors()).withInput(...this.getInputs());
+            }
+            this[kResponse].redirect(this[kUrl]);
         }
         return this
     }
