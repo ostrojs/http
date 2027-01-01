@@ -362,6 +362,110 @@ describe('HttpRequest', () => {
         req.whenFilled('username'); // test done default
     });
 
+    test('input helpers edge cases: missing keys, nested objects, boolean string parsing', () => {
+        const raw = createMockRawReq();
+        const req = new HttpRequest(raw);
+        req.query = { active: 'true', filter: 'on', page: '1' };
+        req.body = {
+            profile: { name: 'admin', tags: ['a', 'b'], meta: { verified: true } },
+            count: 5,
+            zero: 0,
+            flag: false,
+            blank: '',
+            numeric: 1,
+            explicit: true
+        };
+        req.files = {};
+
+        // only() keeps only requested keys and drops missing keys entirely
+        expect(req.only('profile', 'count', 'does_not_exist')).toEqual({
+            profile: { name: 'admin', tags: ['a', 'b'], meta: { verified: true } },
+            count: 5
+        });
+
+        // only() with no requested key present returns an empty object
+        expect(req.only('nope', 'also_missing')).toEqual({});
+
+        // only() with no arguments returns an empty object
+        expect(req.only()).toEqual({});
+
+        // except() removes requested keys and ignores missing keys
+        const excepted = req.except('profile', 'not_there');
+        expect(excepted).not.toHaveProperty('profile');
+        expect(excepted).toHaveProperty('count');
+        expect(excepted).toHaveProperty('active');
+        expect(req.except()).toEqual(req.all());
+        expect(req.except('does_not_exist')).toEqual(req.all());
+
+        // except() with no arguments returns a copy, not the same reference
+        const withoutArg = req.except();
+        expect(withoutArg).not.toBe(req.all());
+        expect(withoutArg).toEqual(req.all());
+
+        // only()/except() handle nested objects without flattening them
+        expect(req.only('profile')).toEqual({
+            profile: { name: 'admin', tags: ['a', 'b'], meta: { verified: true } }
+        });
+        const nestedExcept = req.except('count');
+        expect(nestedExcept.profile).toEqual({ name: 'admin', tags: ['a', 'b'], meta: { verified: true } });
+
+        // all() merges query, body and files; later sources win on conflict
+        const merged = new HttpRequest(createMockRawReq());
+        merged.query = { id: 'from-query', nested: { from: 'query' } };
+        merged.body = { id: 'from-body', nested: { from: 'body' } };
+        merged.files = { id: 'from-files' };
+        expect(merged.all()).toEqual({
+            id: 'from-files',
+            nested: { from: 'body' }
+        });
+
+        // boolean() parses every recognized truthy string and rejects the rest
+        expect(req.boolean('active')).toBe(true);
+        expect(req.boolean('page')).toBe(true);
+        expect(req.boolean('filter')).toBe(true);
+        expect(req.boolean('numeric')).toBe(true);
+        expect(req.boolean('explicit')).toBe(true);
+
+        expect(req.boolean('count')).toBe(false);
+        expect(req.boolean('flag')).toBe(false);
+        expect(req.boolean('blank')).toBe(false);
+        expect(req.boolean('missing')).toBe(false);
+
+        const boolSource = new HttpRequest(createMockRawReq());
+        boolSource.body = {
+            one: 1,
+            oneStr: '1',
+            trueBool: true,
+            trueStr: 'true',
+            on: 'on',
+            yes: 'yes',
+            zero: 0,
+            zeroStr: '0',
+            falseBool: false,
+            falseStr: 'false',
+            off: 'off',
+            no: 'no',
+            two: '2',
+            empty: '',
+            other: 'yes-ish',
+            upper: 'TRUE'
+        };
+
+        for (const key of ['one', 'oneStr', 'trueBool', 'trueStr', 'on', 'yes']) {
+            expect(boolSource.boolean(key)).toBe(true);
+        }
+        for (const key of ['zero', 'zeroStr', 'falseBool', 'falseStr', 'off', 'no', 'two', 'empty', 'other', 'upper']) {
+            expect(boolSource.boolean(key)).toBe(false);
+        }
+
+        // input() edge cases: missing key with no default returns null
+        expect(req.input('nope')).toBeNull();
+        expect(req.input('nope', 'fallback')).toBe('fallback');
+        // Falsy stored values fall back to the default rather than returning the value
+        expect(req.input('zero')).toBeNull();
+        expect(req.input('zero', -1)).toBe(-1);
+    });
+
     test('files helpers: file, hasFile', () => {
         const raw = createMockRawReq();
         const req = new HttpRequest(raw);
@@ -424,5 +528,118 @@ describe('HttpRequest', () => {
         expect(req.username).toBe('testuser');
         expect(req.avatar).toBe('fileObj');
         expect(req.customRawProp).toBe('helloRaw');
+    });
+
+    test('only() / except() edge cases: missing keys, nested objects and empty inputs', () => {
+        const raw = createMockRawReq();
+        const req = new HttpRequest(raw);
+        req.query = {
+            page: '2',
+            filter: { status: 'active', tags: ['a', 'b'], nested: { deep: true } }
+        };
+        req.body = {
+            user: { name: 'admin', roles: ['root'] },
+            age: 30
+        };
+        req.files = { avatar: { name: 'pic.png' } };
+
+        // Nested objects are returned by reference, not flattened or cloned
+        const onlyNested = req.only('filter', 'user');
+        expect(onlyNested).toEqual({
+            filter: { status: 'active', tags: ['a', 'b'], nested: { deep: true } },
+            user: { name: 'admin', roles: ['root'] }
+        });
+        expect(onlyNested.filter).toBe(req.query.filter);
+        expect(onlyNested.user).toBe(req.body.user);
+
+        // Missing keys are silently dropped rather than included as undefined
+        expect(req.only('page', 'not_present')).toEqual({ page: '2' });
+        expect(req.only('not_present_1', 'not_present_2')).toEqual({});
+        expect(req.only()).toEqual({});
+
+        // only() over a flat input keeps only requested keys and preserves values
+        expect(req.only('age')).toEqual({ age: 30 });
+
+        // except() removes requested keys and leaves the rest (including nested objects)
+        const excepted = req.except('avatar', 'age');
+        expect(excepted).not.toHaveProperty('avatar');
+        expect(excepted).not.toHaveProperty('age');
+        expect(excepted).toHaveProperty('user');
+        expect(excepted).toHaveProperty('filter');
+        expect(excepted.filter).toEqual({ status: 'active', tags: ['a', 'b'], nested: { deep: true } });
+
+        // except() with missing keys leaves the input untouched
+        expect(req.except('does_not_exist')).toEqual(req.all());
+        expect(req.except()).toEqual(req.all());
+
+        // except() does not mutate the underlying query/body/files
+        expect(req.files).toHaveProperty('avatar');
+        expect(req.body).toHaveProperty('age');
+    });
+
+    test('boolean() edge cases: string parsing, truthy/falsy values and missing keys', () => {
+        const raw = createMockRawReq();
+        const req = new HttpRequest(raw);
+        req.query = {
+            on_val: 'on',
+            yes_val: 'yes',
+            true_val: 'true',
+            one_val: '1',
+            num_one: 1,
+            real_true: true,
+            false_val: 'false',
+            zero_val: '0',
+            no_val: 'no',
+            empty: ''
+        };
+        req.body = { off: 'off', disabled: '0', not_a_bool: 'maybe' };
+
+        // Recognised truthy string forms
+        expect(req.boolean('on_val')).toBe(true);
+        expect(req.boolean('yes_val')).toBe(true);
+        expect(req.boolean('true_val')).toBe(true);
+        expect(req.boolean('one_val')).toBe(true);
+
+        // Recognised non-string truthy forms
+        expect(req.boolean('num_one')).toBe(true);
+        expect(req.boolean('real_true')).toBe(true);
+
+        // Falsy forms are not treated as booleans
+        expect(req.boolean('false_val')).toBe(false);
+        expect(req.boolean('zero_val')).toBe(false);
+        expect(req.boolean('no_val')).toBe(false);
+        expect(req.boolean('off')).toBe(false);
+        expect(req.boolean('disabled')).toBe(false);
+        expect(req.boolean('not_a_bool')).toBe(false);
+
+        // Missing keys and empty string resolve to false
+        expect(req.boolean('missing_key')).toBe(false);
+        expect(req.boolean('empty')).toBe(false);
+    });
+
+    test('input() edge cases: missing keys, nested objects and falsy defaults', () => {
+        const raw = createMockRawReq();
+        const req = new HttpRequest(raw);
+        req.query = { page: '3', filter: { status: 'active' } };
+        req.body = { username: 'admin' };
+
+        expect(req.input('username')).toBe('admin');
+        expect(req.input('filter')).toEqual({ status: 'active' });
+        expect(req.input('filter').status).toBe('active');
+
+        // Missing keys fall back to the provided default
+        expect(req.input('missing', 'fallback')).toBe('fallback');
+        // Falsy defaults are normalised to null by the || null tail
+        expect(req.input('missing', 0)).toBeNull();
+
+        // Falsy stored values fall back to default because of the || chain
+        expect(req.input('falsy')).toBeNull();
+        req.query.falsy = '';
+        expect(req.input('falsy', 'fallback')).toBe('fallback');
+        req.query.falsy = 0;
+        expect(req.input('falsy', 'fallback')).toBe('fallback');
+
+        // No key returns the merged input
+        expect(req.input()).toEqual(req.all());
     });
 });

@@ -419,6 +419,114 @@ describe('HttpResponse', () => {
         expect(json.hostname).toBe('example.com');
     });
 
+    test('json() and download() header helpers edge cases', async () => {
+        // json() defaults status to 200 and sets an application/json content type
+        const { rawRes } = createMockRawRes();
+        const res = new HttpResponse(rawRes);
+        res.json({ ok: true, nested: { items: [1, 2], meta: { count: 2 } } });
+        expect(res.statusCode).toBe(200);
+        expect(res.header('Content-Type')).toContain('application/json');
+        expect(res.header('Content-Type')).toContain('charset=utf-8');
+
+        // json() honors an explicit status code
+        const resStatus = new HttpResponse(createMockRawRes().rawRes);
+        resStatus.json({ created: true }, 201);
+        expect(resStatus.statusCode).toBe(201);
+        expect(resStatus.header('Content-Type')).toContain('application/json');
+
+        // json() keeps an already-set content type and still serializes nested values
+        const resVnd = new HttpResponse(createMockRawRes().rawRes);
+        resVnd.header('Content-Type', 'application/vnd.api+json');
+        resVnd.json({ data: { a: 1 } });
+        expect(resVnd.header('Content-Type')).toBe('application/vnd.api+json; charset=utf-8');
+
+        // json() with an array payload
+        const resArr = new HttpResponse(createMockRawRes().rawRes);
+        resArr.json([{ id: 1 }, { id: 2 }]);
+        expect(resArr.header('Content-Type')).toContain('application/json');
+
+        // json() with null payload
+        const resNull = new HttpResponse(createMockRawRes().rawRes);
+        resNull.json(null);
+        expect(resNull.header('Content-Type')).toContain('application/json');
+        expect(resNull.statusCode).toBe(200);
+
+        // status() sets the code and stays chainable
+        const resChain = new HttpResponse(createMockRawRes().rawRes);
+        expect(resChain.status(418)).toBe(resChain);
+        expect(resChain.statusCode).toBe(418);
+
+        // download() builds the Content-Disposition header from the filename and
+        // forwards custom headers, while ignoring a caller-supplied Content-Disposition.
+        const dummyFile = path.join(__dirname, 'exceptions_and_resources.test.ts');
+        const _utils = require('../src/utils');
+        const utils = _utils.default || _utils;
+        const origSendfile = utils.sendfile;
+
+        const captured = [];
+        utils.sendfile = (targetRes, file, opts, cb) => {
+            captured.push({ opts });
+            cb();
+        };
+
+        const resDownload = new HttpResponse(createMockRawRes().rawRes);
+        resDownload.request = createMockRawRes().req;
+        await new Promise((resolve) => {
+            resDownload.download(dummyFile, 'report.pdf', {
+                headers: {
+                    'Content-Disposition': 'inline',
+                    'X-Test': '1'
+                }
+            }, (err) => {
+                expect(err).toBeFalsy();
+                resolve();
+            });
+        });
+
+        expect(captured).toHaveLength(1);
+        const dlHeaders = captured[0].opts.headers;
+        expect(dlHeaders['Content-Disposition']).toContain('attachment');
+        expect(dlHeaders['Content-Disposition']).toContain('report.pdf');
+        expect(dlHeaders['X-Test']).toBe('1');
+        // caller-supplied Content-Disposition must not override the generated one
+        expect(dlHeaders['Content-Disposition']).not.toContain('inline');
+
+        // download() without a filename falls back to the path
+        const capturedNoName = [];
+        utils.sendfile = (targetRes, file, opts, cb) => {
+            capturedNoName.push({ opts });
+            cb();
+        };
+        const resNoName = new HttpResponse(createMockRawRes().rawRes);
+        resNoName.request = createMockRawRes().req;
+        await new Promise((resolve) => {
+            resNoName.download(dummyFile, (err) => {
+                expect(err).toBeFalsy();
+                resolve();
+            });
+        });
+        expect(capturedNoName[0].opts.headers['Content-Disposition']).toContain('attachment');
+
+        // download() without options still sets the disposition header
+        const capturedNoOpts = [];
+        utils.sendfile = (targetRes, file, opts, cb) => {
+            capturedNoOpts.push({ opts });
+            cb();
+        };
+        const resNoOpts = new HttpResponse(createMockRawRes().rawRes);
+        resNoOpts.request = createMockRawRes().req;
+        await new Promise((resolve) => {
+            resNoOpts.download(dummyFile, 'archive.tar.gz', (err) => {
+                expect(err).toBeFalsy();
+                resolve();
+            });
+        });
+        expect(capturedNoOpts[0].opts.headers['Content-Disposition']).toContain('archive.tar.gz');
+
+        // Restore the real sendfile implementation
+        utils.sendfile = origSendfile;
+    });
+
     test('additional branches in response.js', async () => {
         // links() with existing link header
         const { rawRes: rawLinks } = createMockRawRes();
@@ -573,5 +681,121 @@ const utils = _utils.default || _utils;
 
         // Restore utils.sendfile
         utils.sendfile = origSendfile;
+    });
+
+    test('json() sets JSON Content-Type header, status and content length', () => {
+        const { rawRes } = createMockRawRes();
+        const res = new HttpResponse(rawRes);
+
+        res.json({ data: { nested: [1, 2, 3], ok: true }, count: 1 });
+
+        expect(res.header('Content-Type')).toContain('application/json');
+        expect(res.header('Content-Type')).toContain('charset=utf-8');
+        expect(res.statusCode).toBe(200);
+        expect(res.getHeader('Content-Length')).toBeDefined();
+    });
+
+    test('json() honours explicit status and keeps a pre-set Content-Type', () => {
+        const { rawRes } = createMockRawRes();
+        const res = new HttpResponse(rawRes);
+        res.header('Content-Type', 'application/vnd.api+json');
+
+        res.json({ ok: true }, 201);
+
+        expect(res.statusCode).toBe(201);
+        expect(res.header('Content-Type')).toContain('application/vnd.api+json');
+        expect(res.header('Content-Type')).toContain('charset=utf-8');
+    });
+
+    test('json() overwrites Content-Type when none was set before', () => {
+        const { rawRes } = createMockRawRes();
+        const res = new HttpResponse(rawRes);
+        res.header('X-Other', 'value');
+
+        res.json({ ok: true });
+
+        expect(res.header('Content-Type')).toContain('application/json');
+        expect(res.header('X-Other')).toBe('value');
+    });
+
+    test('download() sets Content-Disposition and merges custom headers', async () => {
+        const { rawRes } = createMockRawRes();
+        const res = new HttpResponse(rawRes);
+        res.request = createMockRawRes().req;
+
+        const _utils = require('../src/utils');
+        const utils = _utils.default || _utils;
+        const origSendfile = utils.sendfile;
+        let capturedOpts;
+        utils.sendfile = (res, file, opts, cb) => {
+            capturedOpts = opts;
+            cb();
+        };
+
+        try {
+            await new Promise((resolve) => {
+                res.download(path.join(__dirname, 'exceptions_and_resources.test.ts'), 'report.pdf', {
+                    headers: {
+                        'X-Custom': 'yes',
+                        'Content-Disposition': 'inline'
+                    }
+                }, (err) => {
+                    expect(err).toBeFalsy();
+                    resolve();
+                });
+            });
+
+            expect(capturedOpts.headers['Content-Disposition']).toContain('attachment');
+            expect(capturedOpts.headers['Content-Disposition']).toContain('report.pdf');
+            expect(capturedOpts.headers['X-Custom']).toBe('yes');
+            // A Content-Disposition supplied via options.headers is ignored
+            expect(capturedOpts.headers['Content-Disposition']).not.toContain('inline');
+        } finally {
+            utils.sendfile = origSendfile;
+        }
+    });
+
+    test('download() derives filename from path and keeps options.headers when no filename is given', async () => {
+        const { rawRes } = createMockRawRes();
+        const res = new HttpResponse(rawRes);
+        res.request = createMockRawRes().req;
+
+        const _utils = require('../src/utils');
+        const utils = _utils.default || _utils;
+        const origSendfile = utils.sendfile;
+        let capturedOpts;
+        utils.sendfile = (res, file, opts, cb) => {
+            capturedOpts = opts;
+            cb();
+        };
+
+        try {
+            await new Promise((resolve) => {
+                res.download(path.join(__dirname, 'exceptions_and_resources.test.ts'), { headers: { 'X-Source': 'test' } }, (err) => {
+                    expect(err).toBeFalsy();
+                    resolve();
+                });
+            });
+
+            expect(capturedOpts.headers['Content-Disposition']).toContain('attachment');
+            expect(capturedOpts.headers['X-Source']).toBe('test');
+        } finally {
+            utils.sendfile = origSendfile;
+        }
+    });
+
+    test('attachment() sets Content-Disposition and a type based on the filename', () => {
+        const { rawRes } = createMockRawRes();
+        const res = new HttpResponse(rawRes);
+
+        res.attachment('report.pdf');
+        expect(res.header('Content-Disposition')).toContain('attachment');
+        expect(res.header('Content-Disposition')).toContain('report.pdf');
+        expect(res.header('Content-Type')).toContain('application/pdf');
+
+        // attachment() without a filename still emits a bare attachment disposition
+        const resNoFile = new HttpResponse(createMockRawRes().rawRes);
+        resNoFile.attachment();
+        expect(resNoFile.header('Content-Disposition')).toBe('attachment');
     });
 });
