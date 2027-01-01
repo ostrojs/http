@@ -425,4 +425,57 @@ describe('HttpRequest', () => {
         expect(req.avatar).toBe('fileObj');
         expect(req.customRawProp).toBe('helloRaw');
     });
+
+    test('only(), except(), and boolean() handle edge cases', () => {
+        const raw = createMockRawReq();
+        const req = new HttpRequest(raw);
+        req.query = {
+            flag: 'query-value',
+            bTrueStr: 'true',
+            bYes: 'yes',
+            bOn: 'on',
+            bOneNum: 1,
+            bOneStr: '1',
+            bBoolTrue: true,
+            bFalseStr: 'false',
+            bZeroStr: '0',
+            bZeroNum: 0,
+            bNo: 'no',
+            bOff: 'off',
+            bUpper: 'TRUE',
+            bEmpty: '',
+        };
+        req.body = {
+            flag: 'body-value',
+            profile: { name: 'Ada', nested: { role: 'admin' } },
+            secret: 'hidden',
+            bBoolFalse: false,
+        };
+        req.files = { doc: { name: 'notes.txt' } };
+
+        // only(): missing keys omitted, nested objects preserved, body overrides query, no args -> {}
+        expect(req.only('flag', 'profile', 'doesNotExist')).toEqual({
+            flag: 'body-value',
+            profile: { name: 'Ada', nested: { role: 'admin' } },
+        });
+        expect(req.only()).toEqual({});
+        expect(req.only('missingA', 'missingB')).toEqual({});
+
+        // except(): missing keys safe, nested objects preserved, original containers unmutated
+        const filtered = req.except('secret', 'doc', 'doesNotExist');
+        expect(filtered).not.toHaveProperty('secret');
+        expect(filtered).not.toHaveProperty('doc');
+        expect(filtered.profile).toEqual({ name: 'Ada', nested: { role: 'admin' } });
+        expect(filtered.flag).toBe('body-value');
+        expect(req.body).toHaveProperty('secret');
+        expect(req.except()).toEqual(req.all());
+
+        // boolean(): exact supported truthy literals vs falsy/unrecognized/missing values
+        for (const key of ['bTrueStr', 'bYes', 'bOn', 'bOneNum', 'bOneStr', 'bBoolTrue']) {
+            expect(req.boolean(key)).toBe(true);
+        }
+        for (const key of ['bFalseStr', 'bZeroStr', 'bZeroNum', 'bNo', 'bOff', 'bUpper', 'bEmpty', 'bBoolFalse', 'missingKey']) {
+            expect(req.boolean(key)).toBe(false);
+        }
+    });
 });

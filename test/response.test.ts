@@ -574,4 +574,57 @@ const utils = _utils.default || _utils;
         // Restore utils.sendfile
         utils.sendfile = origSendfile;
     });
+
+    test('status(), header helpers, json(), and download attachment headers', async () => {
+        const { rawRes } = createMockRawRes();
+        rawRes.hasHeader = jest.fn((k) => Object.prototype.hasOwnProperty.call(rawRes.headers, k.toLowerCase()));
+        rawRes.headersSent = false;
+        const res = new HttpResponse(rawRes);
+
+        expect(res.headersSent).toBe(false);
+        expect(res.setHeader('X-Trace', 'abc-123')).toBe(res);
+        expect(res.hasHeader('X-Trace')).toBe(true);
+        expect(res.getHeader('X-Trace')).toBe('abc-123');
+        expect(res.removeHeader('X-Trace')).toBe(res);
+        expect(res.hasHeader('X-Trace')).toBe(false);
+
+        // status() returns this for chaining and json() preserves custom Content-Type
+        expect(res.status(201)).toBe(res);
+        expect(res.statusCode).toBe(201);
+        res.setHeader('Content-Type', 'application/problem+json');
+        res.json({ error: 'conflict', details: { field: 'email' } }, 409);
+        expect(res.statusCode).toBe(409);
+        expect(res.getHeader('Content-Type')).toContain('application/problem+json');
+        expect(res.getHeader('Content-Length')).toBeGreaterThan(0);
+
+        // json() sets application/json by default for array payloads
+        const { rawRes: rawJsonRes } = createMockRawRes();
+        const jsonRes = new HttpResponse(rawJsonRes);
+        jsonRes.json([{ id: 1 }, { id: 2 }]);
+        expect(jsonRes.statusCode).toBe(200);
+        expect(jsonRes.header('Content-Type')).toContain('application/json');
+
+        // attachment() safely quotes filenames containing spaces and infers MIME type
+        const { rawRes: rawAttachRes } = createMockRawRes();
+        const attachRes = new HttpResponse(rawAttachRes);
+        attachRes.attachment('quarterly report.csv');
+        expect(attachRes.header('Content-Disposition')).toContain('attachment');
+        expect(attachRes.header('Content-Disposition')).toContain('quarterly report.csv');
+        expect(attachRes.header('Content-Type')).toContain('text/csv');
+
+        // download() emits attachment disposition and forwards custom headers
+        const { rawRes: rawDlRes, req: dlReq } = createMockRawRes();
+        const dlRes = new HttpResponse(rawDlRes);
+        dlRes.request = dlReq;
+        const sampleFile = path.join(__dirname, 'exceptions_and_resources.test.ts');
+        await new Promise((resolve) => {
+            dlRes.download(sampleFile, 'export data.txt', { headers: { 'X-Export-Id': 'exp-7' } }, (err) => {
+                expect(err).toBeFalsy();
+                expect(dlRes.header('Content-Disposition')).toContain('attachment');
+                expect(dlRes.header('Content-Disposition')).toContain('export data.txt');
+                expect(dlRes.header('X-Export-Id')).toBe('exp-7');
+                resolve();
+            });
+        });
+    });
 });
